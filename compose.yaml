@@ -1,0 +1,94 @@
+x-kafka-jaas: &kafka-jaas >-
+  org.apache.kafka.common.security.plain.PlainLoginModule required
+  username="admin" password="${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD in .env}"
+  user_admin="${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD in .env}"
+  user_treasury="${KAFKA_TREASURY_PASSWORD:?Set KAFKA_TREASURY_PASSWORD in .env}"
+  user_capacity="${KAFKA_APP_PASSWORD:?Set KAFKA_APP_PASSWORD in .env}";
+
+services:
+  app:
+    build: .
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_TLS: "false"
+      KAFKA_PASSWORD: "${KAFKA_APP_PASSWORD:?Set KAFKA_APP_PASSWORD in .env}"
+      EXCHANGE_RATES: "${EXCHANGE_RATES:-}"
+      API_TOKEN: "${API_TOKEN:?Set API_TOKEN in .env}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    command: ["sh", "-c", "node dist/database/migrate.js && exec node dist/main.js"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: program_capacity
+      POSTGRES_USER: capacity
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capacity", "-d", "program_capacity"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  kafka:
+    image: apache/kafka:4.2.0
+    environment:
+      CLUSTER_ID: "lZVMfQZ2RSuB4LrL0JGuiw"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:SASL_PLAINTEXT,HOST:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT"
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: *kafka-jaas
+      KAFKA_LISTENER_NAME_HOST_PLAIN_SASL_JAAS_CONFIG: *kafka-jaas
+      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: *kafka-jaas
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
+      LOCAL_KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD in .env}"
+      LOCAL_KAFKA_TREASURY_PASSWORD: "${KAFKA_TREASURY_PASSWORD:?Set KAFKA_TREASURY_PASSWORD in .env}"
+      KAFKA_LISTENERS: "INTERNAL://:29092,HOST://:9092,CONTROLLER://:29093"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:29092,HOST://127.0.0.1:9092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+      - ./scripts/kafka-local.sh:/opt/kafka/local/kafka-local.sh:ro
+    healthcheck:
+      test: ["CMD", "sh", "/opt/kafka/local/kafka-local.sh", "ready"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:4.2.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      LOCAL_KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD in .env}"
+    volumes:
+      - ./scripts/kafka-local.sh:/opt/kafka/local/kafka-local.sh:ro
+    entrypoint: ["sh", "/opt/kafka/local/kafka-local.sh", "init"]
+    command: []
+
+volumes:
+  postgres-data:
+  kafka-data:
